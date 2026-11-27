@@ -249,11 +249,12 @@ Both return a matplotlib `Axes`. Any extra keyword is forwarded to
 ### Graph-geodesic layer definition
 
 Each cell in a tissue is assigned a signed integer *layer index* l ∈ ℤ based on
-the shortest graph-geodesic path to the boundary of interest:
+the shortest graph-geodesic path to the boundary of the base region, which is
+defined by local enrichment of base cells:
 
-- **l = 0**: cells at the boundary itself (e.g. first tumour-adjacent layer)
-- **l > 0**: cells *inside* the tumour, in ascending hops
-- **l < 0**: cells *outside* the tumour (stromal side)
+- **l = 0**: cells on the base-region boundary
+- **l < 0**: cells *inside* the base region (e.g. tumour side)
+- **l > 0**: cells *outside* the base region (e.g. stromal side)
 
 Within a layer, the fraction of a target cell type is averaged across all cells
 belonging to that patient/slide.  Stacking these per-patient fractions across a
@@ -680,7 +681,7 @@ whole screen is readable at a glance. Feed them the output columns of
 `gradient_cluster_mass_screen()` / `directional_cluster_bands()`.
 
 Three renderings share the same signed border-layer x-axis (0 = boundary,
-`< 0` inside the tissue, `> 0` in the stroma):
+`< 0` inside the base region, `> 0` outside it):
 
 | Function | One row shows | Best for |
 |----------|---------------|----------|
@@ -838,7 +839,7 @@ filtered, coverage = hplot.select_signatures_on_panel(
 
 | Column | Required | Description |
 |--------|----------|-------------|
-| `layer` | Yes | Signed integer layer index. 0 = boundary; negative = outside. |
+| `layer` | Yes | Signed integer layer index. 0 = boundary; negative = inside the base region; positive = outside. |
 | `target_prop` (or any name) | Yes | Fraction of the target cell type at this layer for this patient. |
 | `group` (or any name) | For Stage 1/2 | Binary group label (e.g. `"HPV+"` / `"HPV-"`). |
 | `distance` | No | Mean physical distance (µm) for this layer — secondary x-axis labels. |
