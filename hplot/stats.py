@@ -1324,7 +1324,7 @@ def gradient_cluster_mass_screen(
     grid,
     *,
     unit_names=None,
-    band_mode="dominant",
+    band_mode="bidirectional",
     cluster_alpha=0.05,
     min_w=1,
     min_per_group=10,
@@ -1347,6 +1347,10 @@ def gradient_cluster_mass_screen(
       largest **depressed** band independently, each with its own directional
       permutation null and a BH-FDR taken across all unit x direction
       hypotheses.
+
+    The default is ``"bidirectional"`` so that opposite-signed loci are not
+    silently discarded. Pass ``"dominant"`` only when reproducing a historical
+    winner-take-all result.
 
     The permutation null is a slide-level **sign flip**: each slide's entire
     deviation block is multiplied by a random +-1, so every slide keeps its own
@@ -1381,8 +1385,8 @@ def gradient_cluster_mass_screen(
     unit_names : sequence | None
         Names for the units (genes/pairs). Defaults to integer indices.
     band_mode : {"dominant", "bidirectional"}
-        Selection behaviour (see above). Default ``"dominant"`` for backward
-        compatibility.
+        Selection behaviour (see above). Defaults to ``"bidirectional"``;
+        ``"dominant"`` remains available for reproducing historical results.
     cluster_alpha : float
         Cluster-forming threshold ``chi2.ppf(1 - cluster_alpha, df=1)`` on the
         squared statistic. Default 0.05.
@@ -1458,7 +1462,7 @@ def gradient_cluster_mass_screen(
             m, bs, be = _best_band_combined(h_obs[:, u], h_obs[:, u] > thr, min_w)
             obs_mass[u], bs_o[u], be_o[u] = m, bs, be
         # ---- pooled sign-flip permutation null ------------------------------
-        null = np.empty((n_draw, n_units), dtype=np.float32)
+        null = np.empty((n_draw, n_units), dtype=np.float64)
         for b in _perm_iter(n_draw):
             Dp = D * signs[b][:, None, None]
             hp = np.nan_to_num(_signed_layer_z(Dp, min_per_group) ** 2, nan=0.0)
@@ -1524,8 +1528,8 @@ def gradient_cluster_mass_screen(
         obs_pos[u] = de["mass"] if de else 0.0
         obs_neg[u] = dd["mass"] if dd else 0.0
 
-    null_pos = np.zeros((n_draw, n_units), dtype=np.float32)
-    null_neg = np.zeros((n_draw, n_units), dtype=np.float32)
+    null_pos = np.zeros((n_draw, n_units), dtype=np.float64)
+    null_neg = np.zeros((n_draw, n_units), dtype=np.float64)
     for b in _perm_iter(n_draw):
         Dp = D * signs[b][:, None, None]
         zp = _signed_layer_z(Dp, min_per_group)
@@ -1606,6 +1610,408 @@ def gradient_cluster_mass_screen(
     wide_df = pd.DataFrame(wide)
     return dict(thr=thr, z=z_obs, long=long_df, wide=wide_df,
                 band_mode=band_mode, **meta)
+
+
+# ---------------------------------------------------------------------------
+# H-Loci feature summaries and diagnostics
+# ---------------------------------------------------------------------------
+def _smooth_locus_profile(profile):
+    """NaN-aware [1, 2, 1]/4 smoothing that does not fill missing layers."""
+    profile = np.asarray(profile, dtype=float)
+    padded = np.pad(profile, (1, 1), constant_values=np.nan)
+    windows = np.stack([padded[i:i + profile.size] for i in range(3)])
+    weights = np.array([0.25, 0.5, 0.25])[:, None]
+    weights = np.where(np.isfinite(windows), weights, 0.0)
+    return np.where(
+        np.isfinite(profile),
+        (np.nan_to_num(windows) * weights).sum(axis=0) / np.maximum(weights.sum(axis=0), 1e-12),
+        np.nan,
+    )
+
+
+def _locus_measure(profile, grid, smoothing_variance=0.0):
+    """Measure one positive profile by peak, half-max centroid, width, and amplitude."""
+    y = np.asarray(profile, dtype=float)
+    x = np.asarray(grid, dtype=float)
+    good = np.isfinite(y)
+    if not good.any():
+        return None
+    peak_idx = int(np.nanargmax(y))
+    amplitude = float(y[peak_idx])
+    if amplitude <= 0:
+        return None
+
+    lo = peak_idx
+    while lo > 0 and np.isfinite(y[lo - 1]) and y[lo - 1] > 0:
+        lo -= 1
+    hi = peak_idx
+    while hi < y.size - 1 and np.isfinite(y[hi + 1]) and y[hi + 1] > 0:
+        hi += 1
+
+    half = amplitude / 2.0
+    half_lo = peak_idx
+    while half_lo > 0 and np.isfinite(y[half_lo - 1]) and y[half_lo - 1] >= half:
+        half_lo -= 1
+    half_hi = peak_idx
+    while half_hi < y.size - 1 and np.isfinite(y[half_hi + 1]) and y[half_hi + 1] >= half:
+        half_hi += 1
+
+    if half_lo > 0 and np.isfinite(y[half_lo - 1]):
+        x_lo = x[half_lo - 1] + (half - y[half_lo - 1]) * (
+            x[half_lo] - x[half_lo - 1]
+        ) / (y[half_lo] - y[half_lo - 1])
+    else:
+        x_lo = x[0]
+    if half_hi < y.size - 1 and np.isfinite(y[half_hi + 1]):
+        x_hi = x[half_hi] + (half - y[half_hi]) * (
+            x[half_hi + 1] - x[half_hi]
+        ) / (y[half_hi + 1] - y[half_hi])
+    else:
+        x_hi = x[-1]
+
+    weights = y[half_lo:half_hi + 1]
+    centroid = float(np.sum(x[half_lo:half_hi + 1] * weights) / np.sum(weights))
+    raw_width = float(x_hi - x_lo)
+    width = float(np.sqrt(max(raw_width**2 - 8.0 * np.log(2.0) * smoothing_variance, 0.0)))
+    return {
+        "peak": float(x[peak_idx]),
+        "centroid": centroid,
+        "fwhm": width,
+        "amp": amplitude,
+        "hm_lo": float(x_lo),
+        "hm_hi": float(x_hi),
+        "domain_lo": float(x[lo]),
+        "domain_hi": float(x[hi]),
+        "censored": bool(half_lo == 0 or half_hi == y.size - 1),
+    }
+
+
+def locus_summary(D, groups=None, grid=None, *, unit_names=None,
+                  directions=("elevated", "depressed"), n_boot=1000,
+                  seed=0, smooth=True, min_groups=3, layer_um=None):
+    """Estimate H-Locus peak, half-max centroid, FWHM, and group-bootstrap CIs.
+
+    Parameters
+    ----------
+    D : ndarray, shape (n_samples, n_layers, n_units)
+        Per-sample deviation tensor, e.g. the output of :func:`deviation_tensor`.
+    groups : array-like | None
+        Independent resampling units (typically patient IDs). Samples sharing
+        a label are averaged before bootstrapping. ``None`` treats each sample
+        as independent.
+    grid : array-like, shape (n_layers,)
+        Layer coordinate for each profile column. Defaults to ``arange(n_layers)``.
+    unit_names : sequence | None
+        Feature labels; defaults to integer indices.
+    directions : sequence of {"elevated", "depressed"}
+        Directions to summarise.
+    n_boot : int
+        Number of group bootstrap replicates. Must be positive.
+    seed : int
+        Random seed.
+    smooth : bool
+        Apply NaN-aware [1, 2, 1]/4 smoothing before measurement. FWHM is
+        deconvolved for the kernel variance on a regular layer grid.
+    min_groups : int
+        Minimum number of groups with data at a layer.
+    layer_um : mapping | DataFrame | None
+        Optional layer-to-micron mapping, or a table with ``layer`` and
+        ``median_um`` columns. Adds physical-coordinate estimate columns.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per unit and direction with point estimates, percentile 95%
+        bootstrap intervals, bootstrap support, and a window-censoring flag.
+    """
+    values = np.asarray(D, dtype=float)
+    if values.ndim != 3:
+        raise ValueError("D must have shape (n_samples, n_layers, n_units).")
+    n_samples, n_layers, n_units = values.shape
+    if not n_samples or not n_layers or not n_units:
+        raise ValueError("D must have non-empty sample, layer, and unit axes.")
+    x = np.arange(n_layers, dtype=float) if grid is None else np.asarray(grid, dtype=float)
+    if x.ndim != 1 or x.size != n_layers or not np.isfinite(x).all():
+        raise ValueError("grid must be a finite 1-D array matching D's layer axis.")
+    if np.any(np.diff(x) <= 0):
+        raise ValueError("grid must be strictly increasing.")
+    if groups is None:
+        group_index = np.arange(n_samples)
+        names = np.arange(n_samples)
+    else:
+        group_values = np.asarray(groups)
+        if group_values.ndim != 1 or group_values.size != n_samples:
+            raise ValueError("groups must have one label per sample.")
+        names, group_index = np.unique(group_values, return_inverse=True)
+    if n_boot < 1:
+        raise ValueError("n_boot must be positive.")
+    if min_groups < 1:
+        raise ValueError("min_groups must be positive.")
+    if unit_names is None:
+        unit_names = list(range(n_units))
+    else:
+        unit_names = list(unit_names)
+    if len(unit_names) != n_units:
+        raise ValueError("unit_names must match D's unit axis.")
+    if not set(directions).issubset({"elevated", "depressed"}):
+        raise ValueError("directions may contain only 'elevated' and 'depressed'.")
+
+    n_groups = len(names)
+    profiles = np.full((n_groups, n_layers, n_units), np.nan)
+    for i in range(n_groups):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            profiles[i] = np.nanmean(values[group_index == i], axis=0)
+
+    diffs = np.diff(x)
+    smooth_var = 0.5 * float(diffs[0] ** 2) if smooth and np.allclose(diffs, diffs[0]) else 0.0
+
+    def profile_mean(sampled):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mean = np.nanmean(sampled, axis=0)
+        mean[(np.sum(np.isfinite(sampled), axis=0) < min_groups)] = np.nan
+        if smooth:
+            for u in range(n_units):
+                mean[:, u] = _smooth_locus_profile(mean[:, u])
+        return mean
+
+    point_profiles = profile_mean(profiles)
+    rng = np.random.default_rng(seed)
+    bootstrap_indices = rng.integers(0, n_groups, size=(n_boot, n_groups))
+    boot_profiles = [profile_mean(profiles[index]) for index in bootstrap_indices]
+
+    metric_names = ("peak", "centroid", "fwhm", "amp", "hm_lo", "hm_hi")
+    rows = []
+    for direction in directions:
+        sign = 1.0 if direction == "elevated" else -1.0
+        point = [
+            _locus_measure(sign * point_profiles[:, u], x, smooth_var)
+            for u in range(n_units)
+        ]
+        boot = [
+            [_locus_measure(sign * p[:, u], x, smooth_var) for u in range(n_units)]
+            for p in boot_profiles
+        ]
+        for u, estimate in enumerate(point):
+            if estimate is None:
+                continue
+            row = {"unit": unit_names[u], "direction": direction, **estimate}
+            support = np.mean([b[u] is not None for b in boot])
+            row["boot_support"] = float(support)
+            for metric in metric_names:
+                samples = np.asarray(
+                    [b[u][metric] for b in boot if b[u] is not None],
+                    dtype=float,
+                )
+                if samples.size:
+                    row[f"{metric}_lo95"], row[f"{metric}_hi95"] = np.percentile(
+                        samples, [2.5, 97.5]
+                    )
+                else:
+                    row[f"{metric}_lo95"] = np.nan
+                    row[f"{metric}_hi95"] = np.nan
+            rows.append(row)
+
+    result = pd.DataFrame(rows)
+    if layer_um is not None and not result.empty:
+        if isinstance(layer_um, pd.DataFrame):
+            if not {"layer", "median_um"}.issubset(layer_um.columns):
+                raise ValueError("layer_um DataFrame needs 'layer' and 'median_um' columns.")
+            map_layers = layer_um["layer"].to_numpy(float)
+            map_um = layer_um["median_um"].to_numpy(float)
+        else:
+            map_layers = np.asarray(sorted(layer_um), dtype=float)
+            map_um = np.asarray([layer_um[k] for k in map_layers], dtype=float)
+        valid = np.isfinite(map_layers) & np.isfinite(map_um)
+        if not valid.any():
+            raise ValueError("layer_um must contain at least one finite layer-distance pair.")
+        order = np.argsort(map_layers[valid])
+        map_layers, map_um = map_layers[valid][order], map_um[valid][order]
+        for metric in ("peak", "centroid", "hm_lo", "hm_hi",
+                       "peak_lo95", "peak_hi95", "centroid_lo95", "centroid_hi95"):
+            result[f"{metric}_um"] = np.interp(
+                result[metric], map_layers, map_um
+            )
+        result["fwhm_um"] = result["hm_hi_um"] - result["hm_lo_um"]
+    return result
+
+
+def composition_decomposition(observed, lineage_counts, lineage_expression_sums,
+                              reference_mask, *, min_reference_cells=1):
+    """Separate mixture-driven expression from within-lineage change.
+
+    Parameters
+    ----------
+    observed : ndarray, shape (n_samples, n_layers, n_features)
+        Observed per-layer feature values.
+    lineage_counts : ndarray, shape (n_samples, n_layers, n_lineages)
+        Per-layer counts for the same population used to calculate ``observed``.
+    lineage_expression_sums : ndarray, shape (n_samples, n_layers, n_lineages, n_features)
+        Per-layer sums of feature values within each lineage. These should use
+        the same normalization as ``observed``.
+    reference_mask : array-like, shape (n_layers,)
+        Boolean layer mask defining the reference window used to estimate each
+        lineage's fixed mean expression.
+    min_reference_cells : int
+        Minimum reference-window cell count required to estimate a lineage
+        mean. Layers with an unmeasured contributing lineage return NaN.
+
+    Returns
+    -------
+    dict
+        ``observed``, ``predicted``, and ``residual`` arrays. The prediction
+        holds lineage means fixed at their reference-window values and varies
+        only lineage proportions; residual is observed minus predicted.
+    """
+    obs = np.asarray(observed, dtype=float)
+    counts = np.asarray(lineage_counts, dtype=float)
+    sums = np.asarray(lineage_expression_sums, dtype=float)
+    mask = np.asarray(reference_mask, dtype=bool)
+    if obs.ndim != 3:
+        raise ValueError("observed must have shape (n_samples, n_layers, n_features).")
+    if counts.ndim != 3 or counts.shape[:2] != obs.shape[:2]:
+        raise ValueError("lineage_counts must match observed's sample and layer axes.")
+    if sums.shape != (obs.shape[0], obs.shape[1], counts.shape[2], obs.shape[2]):
+        raise ValueError("lineage_expression_sums must have shape (samples, layers, lineages, features).")
+    if mask.shape != (obs.shape[1],) or not mask.any():
+        raise ValueError("reference_mask must select at least one layer.")
+    if not np.isfinite(counts).all() or np.any(counts < 0):
+        raise ValueError("lineage_counts must be finite and non-negative.")
+    if min_reference_cells < 0:
+        raise ValueError("min_reference_cells must be non-negative.")
+
+    ref_counts = counts[:, mask, :].sum(axis=1)
+    ref_sums = sums[:, mask, :, :].sum(axis=1)
+    means = np.full(ref_sums.shape, np.nan)
+    np.divide(ref_sums, ref_counts[:, :, None], out=means,
+              where=ref_counts[:, :, None] >= max(min_reference_cells, 1))
+    totals = counts.sum(axis=2)
+    weights = np.divide(counts, totals[:, :, None],
+                        out=np.zeros_like(counts), where=totals[:, :, None] > 0)
+    predicted = np.sum(weights[:, :, :, None] * np.nan_to_num(means[:, None, :, :]), axis=2)
+    contributing_unestimated = (counts[:, :, :, None] > 0) & ~np.isfinite(means[:, None, :, :])
+    invalid = contributing_unestimated.any(axis=2) | (totals == 0)[:, :, None]
+    predicted[invalid] = np.nan
+    residual = obs - predicted
+    return {
+        "observed": obs,
+        "predicted": predicted,
+        "residual": residual,
+        "mixture_weights": weights,
+        "lineage_means": means,
+    }
+
+
+def layer_distance_summary(layers, distances=None, sample_ids=None):
+    """Summarise the physical-distance distribution for each H-Plot layer.
+
+    ``layers`` and ``distances`` may be aligned flat arrays, arrays per sample,
+    or (when ``distances`` is omitted) an iterable of per-sample
+    ``(layers, distances)`` pairs. Returns the median of per-sample medians,
+    median per-sample 25th/75th percentiles, 10th/90th percentiles of sample
+    medians, and the number of samples represented at each layer.
+    """
+    if distances is None:
+        pairs = list(layers)
+        ids = list(range(len(pairs))) if sample_ids is None else list(sample_ids)
+        if len(ids) != len(pairs):
+            raise ValueError("sample_ids must have one entry per layer-distance pair.")
+    else:
+        try:
+            la, di = np.asarray(layers), np.asarray(distances)
+        except ValueError:
+            la_samples, di_samples = list(layers), list(distances)
+            if len(la_samples) != len(di_samples):
+                raise ValueError("layers and distances must have the same number of samples.")
+            pairs = list(zip(la_samples, di_samples))
+            ids = list(range(len(pairs))) if sample_ids is None else list(sample_ids)
+            if len(ids) != len(pairs):
+                raise ValueError("sample_ids must have one entry per sample.")
+            la = di = None
+        if la is None:
+            pass
+        elif la.ndim == di.ndim == 1:
+            if la.size != di.size:
+                raise ValueError("layers and distances must have equal lengths.")
+            if sample_ids is None:
+                pairs, ids = [(la, di)], [0]
+            else:
+                sample_ids = np.asarray(sample_ids)
+                if sample_ids.ndim != 1 or sample_ids.size != la.size:
+                    raise ValueError("sample_ids must have one entry per observation.")
+                ids = list(pd.unique(sample_ids))
+                pairs = [(la[sample_ids == sid], di[sample_ids == sid]) for sid in ids]
+        elif la.ndim == di.ndim == 2 and la.shape == di.shape:
+            pairs = list(zip(la, di))
+            ids = list(range(len(pairs))) if sample_ids is None else list(sample_ids)
+            if len(ids) != len(pairs):
+                raise ValueError("sample_ids must have one entry per sample.")
+        else:
+            raise ValueError("layers and distances must be aligned flat arrays or 2-D sample arrays.")
+
+    rows = []
+    for sample, (sample_layers, sample_distances) in zip(ids, pairs):
+        sample_layers = np.asarray(sample_layers, dtype=float)
+        sample_distances = np.asarray(sample_distances, dtype=float)
+        if sample_layers.ndim != 1 or sample_distances.ndim != 1 or sample_layers.size != sample_distances.size:
+            raise ValueError("Each sample must have aligned 1-D layer and distance arrays.")
+        valid = np.isfinite(sample_layers) & np.isfinite(sample_distances)
+        frame = pd.DataFrame({
+            "layer": sample_layers[valid].astype(int),
+            "distance": sample_distances[valid],
+        })
+        for layer, values in frame.groupby("layer")["distance"]:
+            rows.append({
+                "sample": sample,
+                "layer": int(layer),
+                "q25": float(values.quantile(0.25)),
+                "median": float(values.median()),
+                "q75": float(values.quantile(0.75)),
+            })
+    if not rows:
+        return pd.DataFrame(columns=[
+            "layer", "median_um", "q25_um", "q75_um",
+            "sample_lo_um", "sample_hi_um", "n_samples",
+        ])
+    per_sample = pd.DataFrame(rows)
+    grouped = per_sample.groupby("layer")
+    return pd.DataFrame({
+        "median_um": grouped["median"].median(),
+        "q25_um": grouped["q25"].median(),
+        "q75_um": grouped["q75"].median(),
+        "sample_lo_um": grouped["median"].quantile(0.1),
+        "sample_hi_um": grouped["median"].quantile(0.9),
+        "n_samples": grouped.size(),
+    }).reset_index()
+
+
+def permutation_resolution(n_groups, n_tests, n_perm=1000, fdr_q=0.05):
+    """Report attainable sign-flip p/q resolution before a grouped screen."""
+    if isinstance(n_groups, (bool, np.bool_)) or not isinstance(n_groups, (int, np.integer)) or n_groups < 1:
+        raise ValueError("n_groups must be a positive integer.")
+    if isinstance(n_tests, (bool, np.bool_)) or not isinstance(n_tests, (int, np.integer)) or n_tests < 1:
+        raise ValueError("n_tests must be a positive integer.")
+    if isinstance(n_perm, (bool, np.bool_)) or not isinstance(n_perm, (int, np.integer)) or n_perm < 1:
+        raise ValueError("n_perm must be a positive integer.")
+    if not np.isfinite(fdr_q) or not 0 < fdr_q <= 1:
+        raise ValueError("fdr_q must be in (0, 1].")
+    n_groups, n_tests, n_perm = int(n_groups), int(n_tests), int(n_perm)
+    states = 2 ** n_groups
+    exact = states <= n_perm
+    n_draw = states if exact else n_perm
+    p_min = 2.0 / (n_draw + 1.0) if exact else 1.0 / (n_draw + 1.0)
+    min_tied = int(np.ceil(p_min * n_tests / fdr_q))
+    return {
+        "n_groups": n_groups,
+        "null_states": states,
+        "exact": exact,
+        "n_draw": n_draw,
+        "p_min": p_min,
+        "q_single_best": min(1.0, p_min * n_tests),
+        "significant_possible": p_min < fdr_q and min_tied <= n_tests,
+        "min_tied_hits_for_q": min_tied if p_min < fdr_q else np.nan,
+    }
 
 
 # ---------------------------------------------------------------------------

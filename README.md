@@ -113,14 +113,31 @@ as follows:
 
 1. **Reuse** `adata.obsp[connectivity_key]` (default `"spatial_connectivities"`)
    if it exists — i.e. whatever `sq.gr.spatial_neighbors` produced.
-2. **Fallback**: otherwise build a Delaunay graph from
-   `adata.obsm[spatial_key]` (default `"spatial"`), pruned at `max_edge` µm.
+2. **Fallback**: otherwise build the neighbourhood chosen by `graph` from
+   `adata.obsm[spatial_key]` (default `"spatial"`):
+   - `"delaunay"` (default) — Delaunay triangulation pruned at `max_edge` µm;
+     each cell links to the cells it faces with no other cell in between.
+   - `"radius"` — Euclidean neighbourhood: all cells within `radius` µm.
+   - `"knn"` — symmetrised `n_neighbors` nearest neighbours, pruned at `max_edge` µm.
 3. If no graph exists **and** `build_graph_if_missing=False`, raise instead of
    guessing.
 
 With `sample_key` set, the graph is sliced per sample so hops never cross
 tissues. The source actually used is recorded in
-`adata.uns["hplot_border"]["graph_source"]` (`"precomputed"` or `"delaunay"`).
+`adata.uns["hplot_border"]["graph_source"]` (`"precomputed"`, `"delaunay"`,
+`"radius"` or `"knn"`).
+
+Because hops only travel along graph edges, gaps wider than the edge cap (tears,
+folds, lumens, vessel clefts) are not crossed: cells beyond them are reached by
+going around the gap through tissue, or are left NaN. An uncapped Delaunay or
+kNN graph bridges such gaps; for contact-level neighbourhoods a cap of about
+1.3–1.5x the typical contacting-cell centroid distance (roughly 10–15 µm) is a
+reasonable choice.
+
+To profile on a Euclidean coordinate instead of hops, pass `layer_bin_um=`
+(e.g. `10`): border cells stay layer 0 and every other cell gets
+`±ceil(|distance µm| / layer_bin_um)`. The region, border and reachability still
+come from the graph, so the Euclidean layers also respect tissue gaps.
 
 ### `tl.hplot` — what gets profiled
 
@@ -153,6 +170,32 @@ adata.uns["hplot"] = {
 `hplot.pl.hplot(adata, key="hplot", ...)` reconstructs the per-group curves from
 this and forwards any extra keyword to `plot_hplot` (e.g. `ci_show=False`).
 
+### AnnData H-Loci
+
+After `pp.border_layers()`, compute patient-aware cell-type H-Loci and save
+the H5AD-safe result under `adata.uns["hloci"]`:
+
+```python
+hplot.tl.hloci(
+    adata, grid=range(-10, 13), group_key="patient",
+    baseline_window=5, n_perm=2000, n_boot=1000,
+)
+fig, axes = hplot.pl.hloci_heatmap(adata, title="Cohort H-Loci")
+
+ax = hplot.pl.hloci_forest(
+    {"BLCA": adata_blca, "HNSC": adata_hnsc},
+    units=["Mono/macrophage", "Endothelial"],
+)
+```
+
+`tl.hloci()` profiles each non-base cell type among non-base cells, relative
+to the specified reference layers. `group_key` identifies the independent
+patient/block for sign flips and bootstrap intervals; without it, each sample
+is treated as independent. `grid` may be inferred when the positive-integer
+baseline is used (the trailing baseline layers are excluded); pass an explicit
+grid for other baseline selectors. The forest plot marks cohorts as descriptive
+when their stored sign-flip resolution cannot reach FDR significance.
+
 ### CSV bridge (no AnnData needed)
 
 To re-plot a saved `hplot-outputs.csv` without any AnnData:
@@ -180,8 +223,12 @@ and `n`/`all_count`. Pass `group_col=` to split one file into multiple curves.
 | `k` | `2` | Neighbourhood radius (hops) used to call the base *region*. |
 | `n_min` | `10` | Minimum k-hop neighbourhood size for a cell to seed a region. |
 | `ratio` | `0.2` | Minimum base fraction within the neighbourhood to be "region". |
-| `max_edge` | `25.0` | Delaunay edge-length cap (µm); ignored when a graph is reused. |
-| `build_graph_if_missing` | `True` | Build Delaunay when no `.obsp` graph exists; else raise. |
+| `max_edge` | `25.0` | Edge-length cap (µm) for `"delaunay"` / `"knn"`; `None` disables it; ignored when a graph is reused. |
+| `graph` | `"delaunay"` | Neighbourhood built when no `.obsp` graph exists: `"delaunay"`, `"radius"` or `"knn"`. |
+| `radius` | `12.0` | Neighbourhood radius (µm) for `graph="radius"`. |
+| `n_neighbors` | `6` | Neighbour count for `graph="knn"`. |
+| `layer_bin_um` | `None` | `None` writes hop layers; a width (µm) writes Euclidean distance-bin layers instead. |
+| `build_graph_if_missing` | `True` | Build the `graph` neighbourhood when no `.obsp` graph exists; else raise. |
 | `layer_key` / `distance_key` | `"hplot_layer"` / `"hplot_distance_um"` | `.obs` columns written. |
 | `copy` | `False` | Return a modified copy instead of writing in place. |
 
@@ -204,7 +251,7 @@ Writes `.obs[layer_key]` (signed hops, NaN where unreachable),
 | `smoother` | `"mean"` | `"mean"` (per-layer average) or `"gam"` (penalised smooth). |
 | `layer_key` / `distance_key` | `"hplot_layer"` / `"hplot_distance_um"` | `.obs` columns read. |
 | `color_map` | `None` | `{group: colour}`; stored as hex, reused at plot time. |
-| `display_base_type` / `display_target_type` | `"tumour border"` / `target` | Title / y-axis phrasing. |
+| `display_base_type` / `display_target_type` | `"tumour"` / `target` | Title / y-axis phrasing. |
 | `legend_title` | auto | Legend heading (defaults to `target` or `groupby`). |
 | `key_added` | `"hplot"` | `.uns` key to write the serialised result to. |
 | `copy` | `False` | Operate on and return a copy. |
@@ -232,7 +279,7 @@ Both return a matplotlib `Axes`. Any extra keyword is forwarded to
 | `ImportError: ... needs anndata` | `anndata` is a core dependency, so this means the install is incomplete: `pip install "anndata>=0.11,<0.13"`. |
 | All `hplot_layer` are NaN | No base cells matched — check `cluster_key` values and `base_categories` spelling/case. |
 | Only NaN for one sample + a warning | That sample had `< 4` cells or a degenerate (collinear) layout; other samples are fine. |
-| Border sits in the wrong place | Tune `n_min` / `ratio` (region call) and `max_edge` (Delaunay pruning), or supply a squidpy graph via `sq.gr.spatial_neighbors`. |
+| Border sits in the wrong place | Tune `n_min` / `ratio` (region call) and `max_edge` / `graph` (neighbourhood definition), or supply a squidpy graph via `sq.gr.spatial_neighbors`. |
 | Layers cross between tissues | Pass `sample_key=` so the graph is computed per sample. |
 | `KeyError: adata.obs['hplot_layer'] missing` | Run `pp.border_layers` before `tl.hplot`. |
 | `write_h5ad` fails on `.uns` | Use `tl.hplot` to populate `.uns["hplot"]` (it is h5ad-safe); don't stash raw `HPlot` objects there. |
@@ -689,7 +736,7 @@ Three renderings share the same signed border-layer x-axis (0 = boundary,
 | `plot_hloci_bands()` | a **horizontal bar** spanning `[band_start_layer, band_end_layer]`, filled by direction, with a peak tick | showing *where* and *how wide* each band sits |
 | `plot_hloci_bands_bidir()` | **two bars** per row (elevated + depressed), each with a centre tick | features with a band on both sides of the front |
 | `plot_hloci_fdr()` | a two-panel figure: band spans on the left, `-log10(FDR)` on the right | ranking a whole screen by significance |
-| `plot_hloci_dotplot()` | a (feature × layer) dotplot; size = score, colour = direction | per-layer detail for a feature subset |
+| `plot_hloci_dotplot()` | a (feature × layer) dotplot; size = score, colour = direction (`size_mode="absolute"` with `size_vmin`/`size_vmax` makes dot areas comparable across panels; `row_order` fixes the row order) | per-layer detail for a feature subset |
 
 Direction is colour-coded by `up_color` (default red `#d62728`) and `down_color`
 (default blue `#1f77b4`). These names are deliberately **direction-neutral** —
@@ -698,6 +745,12 @@ readout (elevated / depressed expression or interaction score) **and** a
 *compositional* one (enriched / depleted cell fraction); the caption supplies
 the domain wording. Row ordering is controlled by `sort=` (keyed on the peak
 centre of cluster mass); pass `sort=None` to keep the caller's order.
+
+`gradient_cluster_mass_screen()` defaults to `band_mode="bidirectional"`:
+the largest elevated and depressed bands are tested independently, so a
+biphasic profile is not reduced to only its stronger half. Pass
+`band_mode="dominant"` explicitly to reproduce historical winner-take-all
+results.
 
 ```python
 import hplot
@@ -736,7 +789,84 @@ it never changes the x-limits.
 | Helper | Purpose |
 |--------|---------|
 | `build_layer_distance_map(layers, distances=None)` | Average physical distance (µm) per signed layer `L`. Accepts two flat arrays, or one iterable of per-slide `(layers, distances)` pairs. |
+| `layer_distance_summary(layers, distances=None, sample_ids=None)` | Per-layer median and IQR in µm, plus the 10–90% range of sample medians and sample count. |
 | `add_border_distance_axis(ax, layer_to_distance, *, max_ticks=9, add_top_axis=True, …)` | Re-label a band panel's bottom axis in µm and add a twin top axis in layer `L`. |
+
+### Locus shape and composition adjustment
+
+The permutation band is a significance result, not a confidence interval for
+the physical extent of a locus. `locus_summary()` reports the peak,
+half-maximum centroid and FWHM with independent-unit bootstrap intervals.
+`composition_decomposition()` separates bulk expression into the component
+predicted by changing lineage proportions and the residual component that
+requires within-lineage expression change. Supply lineage counts, lineage
+expression sums and a prespecified reference-layer mask:
+
+```python
+loc = hplot.locus_summary(
+    D, groups=patient_ids, grid=grid, unit_names=feature_names,
+    n_boot=1000, layer_um=distance_summary,
+)
+parts = hplot.composition_decomposition(
+    observed, lineage_counts, lineage_expression_sums, reference_mask,
+)
+residual_deviations = hplot.deviation_tensor(
+    list(parts["residual"]), layers, grid, baseline_window="window",
+)
+```
+
+`permutation_resolution(n_groups, n_tests, n_perm=1000)` reports the minimum
+attainable sign-flip p-value and the number of tied hits required for BH-FDR;
+use it before interpreting a screen with few independent patients or blocks.
+Permutation null statistics are retained in float64 so an exact identity-flip
+tie is counted reliably.
+
+### H-Loci heatmap and H-Loci forest plot
+
+Two views built from the outputs above show the profile shape, significance and
+locus uncertainty together (the band panels show only where a band is
+significant):
+
+| Function | Shows | Best for |
+|----------|-------|----------|
+| `plot_hloci_heatmap(blocks, grid, …)` | feature × layer heatmap of the group-mean deviation profile (scaled to each row's maximum), rows ordered by elevated-locus centroid; boxes = bands with `q < fdr`, dots ± whiskers = `locus_summary()` centroid and 95% CI; margins = native range and (optional) lineage-mixture share; optional composition strip and µm axis on top | one cohort, many features (a spatial cascade from tumour core to stroma) |
+| `plot_hloci_forest(loci, units, …)` | locus centroid ± 95% CI per feature for several cohorts or groups; filled = significant band, open = not significant, grey = cohort that cannot reach FDR | comparing locus position across cohorts or groups (e.g. Pre vs Post) |
+
+```python
+import hplot
+
+screen = hplot.gradient_cluster_mass_screen(D, grid, unit_names=genes, slide_groups=patient_ids)
+loci = hplot.locus_summary(D, groups=patient_ids, grid=grid, unit_names=genes)
+show = hplot.select_hloci_features(screen, per_bin=7)   # significant genes, stratified by peak layer
+
+fig, axes = hplot.plot_hloci_heatmap(
+    [hplot.HLociHeatmapBlock(D_lineage, lineages, groups=patient_ids, bands=lineage_screen,
+                             loci=lineage_loci, label="lineages", amplitude_scale=100,
+                             amplitude_label="range (pp)"),
+     hplot.HLociHeatmapBlock(D, genes, groups=patient_ids, bands=screen, loci=loci, units=show,
+                             label="genes", composition_share=share_by_gene)],
+    grid, context=lineage_share_by_layer, layer_um=distance_summary,
+)
+
+ax = hplot.plot_hloci_forest(
+    {"BLCA": loci_blca, "HNSC": loci_hnsc}, ["Mono/macrophage", "Endothelial"],
+    bands={"BLCA": screen_blca, "HNSC": screen_hnsc}, direction="elevated",
+    resolvable={"HNSC": True, "BLCA": True},
+)
+```
+
+`bands` accepts the dict returned by `gradient_cluster_mass_screen()` or any long
+table with `unit`/`gene`, `direction`, `band_lo`/`band_start_layer`,
+`band_hi`/`band_end_layer` and `q`/`fdr` columns (`hloci_band_table()` normalises
+them). `select_hloci_features()` exists because ranking only by q fills a heatmap
+with near-identical monotone tumour-to-stroma gradients. `context` is a DataFrame
+indexed by layer (columns = categories). Pass `layer_um` only for measured
+distances (e.g. Xenium cell coordinates via `layer_distance_summary()`); H&E
+layer spacing is not calibrated.
+
+For AnnData, `hplot.pl.hloci_heatmap(adata)` and
+`hplot.pl.hloci_forest({"cohort": adata, ...})` read results stored by
+`hplot.tl.hloci()`. CLI usage is described in the CLI reference below.
 
 ---
 
@@ -935,6 +1065,21 @@ top = border layer L). Rendering is cheap and meant to be iterated (`--sort`,
 raw long CSV instead of a precomputed ranking table. Column-name flags
 (`--label-col`, `--lo-col`, …) let you point it at any ranking schema.
 
+### `hplot hloci-heatmap` and `hplot hloci-forest`
+
+These commands render H5AD results previously computed by `hplot.tl.hloci()`:
+
+```bash
+hplot hloci-heatmap -i cohort.h5ad --unit CD8_T -o cohort_hloci.svg
+hplot hloci-forest -i blca.h5ad --label BLCA -i hnsc.h5ad --label HNSC \
+  --unit "Mono/macrophage" -o lineage_centroids.pdf
+```
+
+Repeat `--input` for every forest-plot cohort. Labels default to the H5AD
+filename stem; repeat `--unit` to restrict the rows. The forest command draws
+elevated and depressed loci side by side by default and marks cohorts with
+unattainable FDR as descriptive.
+
 ---
 
 ## Project structure
@@ -957,12 +1102,12 @@ hplot/
                  select_signatures_on_panel() — signature/pathway catalogs
                  (MSigDB, GO BP, GO goatools, custom GMT)
   runners.py   — run_hplot_batch() batch helper
-  cli.py       — argparse CLI (hplot plot / test / gam / screen / loci)
+  cli.py       — click CLI (hplot plot / test / gam / screen / loci / H-Loci plots)
   pp.py        — AnnData preprocessing: border_layers()
-  tl.py        — AnnData tool: hplot()
-  pl.py        — AnnData plotting: hplot(), hplot_from_csv()
+  tl.py        — AnnData tools: hplot(), hloci()
+  pl.py        — AnnData plotting: H-Plot and H-Loci heatmap/forest
   io.py        — read_hplot_csv() CSV bridge
-  _geometry.py — pure numpy/scipy border-layer geometry (Delaunay, k-hop, BFS);
+  _geometry.py — pure numpy/scipy border-layer geometry (Delaunay/radius/kNN, k-hop, BFS);
                  border_layers_from_coords() for non-AnnData workflows
   _anndata.py  — lazy anndata guard + adata -> tidy-DataFrame extraction
   _serial.py   — h5ad-safe (de)serialisation of a fitted HPlot

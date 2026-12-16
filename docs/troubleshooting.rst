@@ -20,8 +20,8 @@ AnnData interface
      - That sample had < 4 cells or a degenerate (collinear) layout; other
        samples are unaffected.
    * - Border sits in the wrong place
-     - Tune ``n_min`` / ``ratio`` (region call) and ``max_edge`` (Delaunay
-       pruning), or supply a squidpy graph.
+     - Tune ``n_min`` / ``ratio`` (region call) and ``max_edge`` / ``graph``
+       (neighbourhood definition), or supply a squidpy graph.
    * - Layers cross between tissues
      - Pass ``sample_key=`` so the graph is computed per sample.
    * - ``KeyError: adata.obs['hplot_layer']``

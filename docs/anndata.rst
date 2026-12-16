@@ -54,15 +54,24 @@ tumour/base boundary over a **spatial neighbour graph**, obtained as follows:
 1. **Reuse** ``adata.obsp[connectivity_key]`` (default
    ``"spatial_connectivities"``) if it exists — whatever
    ``sq.gr.spatial_neighbors`` produced.
-2. **Fallback**: otherwise build a Delaunay graph from
-   ``adata.obsm[spatial_key]`` (default ``"spatial"``), pruned at ``max_edge`` µm.
+2. **Fallback**: otherwise build the neighbourhood chosen by ``graph`` from
+   ``adata.obsm[spatial_key]`` (default ``"spatial"``): ``"delaunay"`` (default,
+   pruned at ``max_edge`` µm), ``"radius"`` (all cells within ``radius`` µm) or
+   ``"knn"`` (symmetrised ``n_neighbors`` nearest neighbours, pruned at
+   ``max_edge`` µm).
 3. If no graph exists **and** ``build_graph_if_missing=False``, raise instead of
    guessing.
 
 With ``sample_key`` set, the graph is sliced per sample so hops never cross
 tissues. The source actually used is recorded in
-``adata.uns["hplot_border"]["graph_source"]`` (``"precomputed"`` or
-``"delaunay"``).
+``adata.uns["hplot_border"]["graph_source"]`` (``"precomputed"``,
+``"delaunay"``, ``"radius"`` or ``"knn"``).
+
+Hops only travel along graph edges, so gaps wider than the edge cap (tears,
+folds, lumens) are not crossed; an uncapped Delaunay or kNN graph bridges them.
+Pass ``layer_bin_um=`` to write Euclidean distance-bin layers
+(``±ceil(|distance µm| / layer_bin_um)``, border cells stay 0) instead of hops;
+region, border and reachability still come from the graph.
 
 What gets profiled
 ------------------

@@ -109,6 +109,10 @@ from hplot.stats import (
     directional_cluster_bands,
     gradient_cluster_mass_screen,
     deviation_tensor,
+    locus_summary,
+    composition_decomposition,
+    layer_distance_summary,
+    permutation_resolution,
     _best_band_combined,
     _dominance_score,
 )
@@ -225,9 +229,35 @@ class TestGradientScreen(unittest.TestCase):
         self.assertEqual(set(long["direction"]), {"elevated", "depressed"})
         self.assertTrue((long["width_layers"] == 2).all())
 
+    def test_default_band_mode_is_bidirectional(self):
+        grid = np.arange(4)
+        D = self._tensor([6, 6, -6, -6], n_slides=40, noise=1.0)
+        result = gradient_cluster_mass_screen(D, grid, n_perm=200, seed=3)
+        self.assertEqual(result["band_mode"], "bidirectional")
+        self.assertEqual(set(result["long"]["direction"]), {"elevated", "depressed"})
+
+    def test_exact_sign_flip_null_counts_identity_tie(self):
+        grid = np.arange(8)
+        D = np.array([
+            [0.1609415934, 0.1134801035, 0.5964510287, 1.0255631697,
+             0.8336283389, 0.2630125561, -0.3473729474, -1.1296835824],
+            [-0.7354984590, -0.5285487872, 0.6827140633, -0.3636101787,
+             -1.2423387669, 0.6263471528, -0.8032506973, -0.7658286039],
+            [-0.2262714114, 0.4731778461, -2.4131835021, -1.1214539869,
+             0.1755891493, -0.3641609994, -0.8645445152, -0.5414528841],
+            [1.3852540148, -0.4557282703, 0.7126649635, 0.7918690821,
+             -0.4502210164, 0.4434390674, -0.4502376161, -0.6104175090],
+        ])[:, :, None]
+        result = gradient_cluster_mass_screen(
+            D, grid, unit_names=["g"], n_perm=16, seed=0, min_per_group=4,
+        )
+        self.assertTrue(result["exact_null"])
+        p = result["long"].set_index("direction")["permutation_p"]
+        self.assertEqual(p["depressed"], 2 / 17)
+
     def test_bidirectional_both_significant(self):
         # a well-separated elevated block and depressed block in a longer,
-        # mostly-flat profile: the layer-shuffle null rarely reconstructs a
+        # mostly-flat profile: the grouped sign-flip null rarely reconstructs a
         # 3-wide same-sign run, so both directions pass FDR<0.05.
         grid = np.arange(12)
         D = self._tensor([0, 0, 6, 6, 6, 0, 0, 0, -6, -6, -6, 0],
@@ -379,6 +409,57 @@ class TestHlociFdrSummary(unittest.TestCase):
         )
         self.assertEqual(result["selected"]["feature"].tolist(), ["A", "B"])
         self.assertEqual(len(result["band_axis"].get_yticklabels()), 2)
+
+
+class TestHlociDevelopmentHelpers(unittest.TestCase):
+    def test_locus_summary_reports_shape_and_group_bootstrap_intervals(self):
+        grid = np.arange(-5, 11)
+        rng = np.random.default_rng(42)
+        bump = np.exp(-0.5 * ((grid - 3) / 1.5) ** 2)
+        D = rng.normal(0, 0.08, size=(24, len(grid), 1)) + bump[None, :, None]
+        summary = locus_summary(
+            D, groups=np.arange(24), grid=grid, unit_names=["feature"],
+            directions=("elevated",), smooth=False, n_boot=300, seed=1,
+        )
+        row = summary.iloc[0]
+        self.assertEqual(row["unit"], "feature")
+        self.assertAlmostEqual(row["peak"], 3.0)
+        self.assertLessEqual(row["peak_lo95"], 3.0)
+        self.assertGreaterEqual(row["peak_hi95"], 3.0)
+        self.assertAlmostEqual(row["fwhm"], 2.3548 * 1.5, delta=0.8)
+        self.assertGreaterEqual(row["boot_support"], 0.95)
+
+    def test_composition_decomposition_separates_mixture_and_residual(self):
+        counts = np.array([[[9, 1], [1, 9]]], dtype=float)
+        sums = np.array([[[[18], [10]], [[2], [90]]]], dtype=float)
+        observed = np.array([[[2.8], [9.2]]])
+        result = composition_decomposition(
+            observed, counts, sums, reference_mask=np.array([True, False]),
+        )
+        np.testing.assert_allclose(result["predicted"], observed)
+        np.testing.assert_allclose(result["residual"], 0.0)
+
+    def test_layer_distance_summary_reports_within_and_between_sample_spread(self):
+        result = layer_distance_summary(
+            [([1, 1, 2], [10, 14, 20]), ([1, 1, 2], [12, 16, 24])]
+        ).set_index("layer")
+        self.assertAlmostEqual(result.loc[1, "median_um"], 13.0)
+        self.assertAlmostEqual(result.loc[1, "q25_um"], 12.0)
+        self.assertAlmostEqual(result.loc[1, "q75_um"], 14.0)
+        self.assertEqual(result.loc[1, "n_samples"], 2)
+
+    def test_layer_distance_summary_accepts_unequal_sample_lengths(self):
+        result = layer_distance_summary(
+            [[1, 1, 2], [1, 2]], [[10, 14, 20], [12, 24]],
+        ).set_index("layer")
+        self.assertAlmostEqual(result.loc[1, "median_um"], 12.0)
+        self.assertEqual(result.loc[1, "n_samples"], 2)
+
+    def test_permutation_resolution_flags_four_blocks(self):
+        result = permutation_resolution(4, 280)
+        self.assertTrue(result["exact"])
+        self.assertAlmostEqual(result["p_min"], 2 / 17)
+        self.assertFalse(result["significant_possible"])
 
 
 if __name__ == "__main__":

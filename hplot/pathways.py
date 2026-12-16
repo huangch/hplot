@@ -187,6 +187,7 @@ def pathway_layer_profile(X, layers, signatures, *, var_names, sample=None,
 def pathway_layer_profile_h5ad(path, signatures, *, base_col,
                                h5ad_name="annotated.h5ad", spatial_key="spatial",
                                k=2, n_min=10, ratio=0.2, max_edge=25.0,
+                               graph="delaunay", radius=12.0, n_neighbors=6,
                                sample=None, extra=None, cell_mask=None,
                                max_rank=1500, chunk=8000, cache_path=None,
                                force=False):
@@ -236,7 +237,8 @@ def pathway_layer_profile_h5ad(path, signatures, *, base_col,
     coords = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
     is_base = np.asarray(adata.obs[base_col]).astype(bool)
     _um, signed = border_layers_from_coords(coords, is_base, A=None, k=k, n_min=n_min,
-                                            ratio=ratio, max_edge=max_edge)
+                                            ratio=ratio, max_edge=max_edge, graph=graph,
+                                            radius=radius, n_neighbors=n_neighbors)
     keep = np.isfinite(signed)
     if cell_mask is not None:
         keep = keep & np.asarray(cell_mask(adata)).astype(bool)

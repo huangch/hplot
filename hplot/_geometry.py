@@ -54,6 +54,53 @@ def delaunay_edges(points, max_edge=None):
     return pd.DataFrame({"source": src, "target": dst, "length": length})
 
 
+def radius_edges(points, radius):
+    """Euclidean radius graph: every pair of cells whose centres lie within ``radius``."""
+    from scipy.spatial import cKDTree
+
+    points = np.asarray(points, dtype=np.float64)
+    pairs = cKDTree(points).query_pairs(float(radius), output_type="ndarray").astype(np.int64)
+    pairs = pairs.reshape(-1, 2)
+    length = np.linalg.norm(points[pairs[:, 0]] - points[pairs[:, 1]], axis=1)
+    return pd.DataFrame({"source": pairs[:, 0], "target": pairs[:, 1], "length": length})
+
+
+def knn_edges(points, n_neighbors, max_edge=None):
+    """Symmetrised k-nearest-neighbour graph (union), optionally pruned by length."""
+    from scipy.spatial import cKDTree
+
+    points = np.asarray(points, dtype=np.float64)
+    k = int(min(n_neighbors, len(points) - 1))
+    if k < 1:
+        return pd.DataFrame({"source": [], "target": [], "length": []})
+    _, idx = cKDTree(points).query(points, k + 1)
+    src = np.repeat(np.arange(len(points), dtype=np.int64), k)
+    pairs = np.unique(np.sort(np.stack([src, idx[:, 1:].ravel()], 1), axis=1), axis=0)
+    length = np.linalg.norm(points[pairs[:, 0]] - points[pairs[:, 1]], axis=1)
+    keep = np.ones(len(pairs), bool) if max_edge is None else length < max_edge
+    return pd.DataFrame({"source": pairs[keep, 0], "target": pairs[keep, 1], "length": length[keep]})
+
+
+GRAPH_METHODS = ("delaunay", "radius", "knn")
+
+
+def spatial_edges(points, graph="delaunay", *, max_edge=25.0, radius=12.0, n_neighbors=6):
+    """Edge table for the neighbourhood definition ``graph``.
+
+    ``"delaunay"`` -- Delaunay triangulation pruned at ``max_edge`` (default; each cell is linked to
+    the cells it faces with no other cell in between). ``"radius"`` -- Euclidean neighbourhood, all
+    cells within ``radius``. ``"knn"`` -- symmetrised ``n_neighbors`` nearest neighbours, pruned at
+    ``max_edge``. All distances in the units of ``points`` (microns).
+    """
+    if graph == "delaunay":
+        return delaunay_edges(points, max_edge=max_edge)
+    if graph == "radius":
+        return radius_edges(points, radius)
+    if graph == "knn":
+        return knn_edges(points, n_neighbors, max_edge=max_edge)
+    raise ValueError(f"graph={graph!r}; expected one of {GRAPH_METHODS}.")
+
+
 def adjacency_from_edges(n, edges):
     """Symmetric 0/1 CSR adjacency (no self-loops) from an edge table."""
     from scipy.sparse import csr_matrix
@@ -149,7 +196,8 @@ def border_hops(A, border):
 # ---------------------------------------------------------------------------
 
 def border_layers_from_coords(points, is_base, *, A=None, k=2, n_min=10,
-                              ratio=0.2, max_edge=25.0):
+                              ratio=0.2, max_edge=25.0, graph="delaunay",
+                              radius=12.0, n_neighbors=6):
     """Signed border-hop layer and signed micron distance for every cell.
 
     Parameters
@@ -159,13 +207,20 @@ def border_layers_from_coords(points, is_base, *, A=None, k=2, n_min=10,
     is_base : (N,) bool array-like
         Whether each cell belongs to the base compartment (e.g. tumour).
     A : scipy.sparse matrix | None
-        Precomputed symmetric 0/1 adjacency. When ``None`` a Delaunay graph is
-        built from ``points`` (pruned at ``max_edge``).
+        Precomputed symmetric 0/1 adjacency. When ``None`` the graph selected
+        by ``graph`` is built from ``points``.
     k, n_min, ratio : int, int, float
         Neighbourhood radius (hops), minimum neighbourhood size, and minimum
         base fraction used to call the base *region*.
-    max_edge : float
-        Delaunay edge-length cap (microns); ignored when ``A`` is supplied.
+    max_edge : float | None
+        Edge-length cap (microns) for the ``"delaunay"`` and ``"knn"`` graphs.
+    graph : {"delaunay", "radius", "knn"}
+        Neighbourhood definition used for the region call and the hop count
+        (see :func:`spatial_edges`); ignored when ``A`` is supplied.
+    radius : float
+        Neighbourhood radius (microns) for ``graph="radius"``.
+    n_neighbors : int
+        Neighbour count for ``graph="knn"``.
 
     Returns
     -------
@@ -182,7 +237,8 @@ def border_layers_from_coords(points, is_base, *, A=None, k=2, n_min=10,
     n = points.shape[0]
 
     if A is None:
-        edges = delaunay_edges(points, max_edge=max_edge)
+        edges = spatial_edges(points, graph, max_edge=max_edge, radius=radius,
+                              n_neighbors=n_neighbors)
         A = adjacency_from_edges(n, edges)
     else:
         A = binarize_adjacency(A)

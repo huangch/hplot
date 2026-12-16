@@ -369,21 +369,31 @@ def plot_hplot(
        layer_to_dist = {lyr: float(np.mean(vals)) for lyr, vals in layer_to_dist.items()}
 
        if layer_to_dist and unit:
-           # Bottom axis (ax): relabel ticks with physical distance values
+           # Ticks sit on integer layers only, so every distance label belongs
+           # to the layer under it.
+           ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+
            def phys_formatter(value, _pos):
                lyr = int(round(value))
-               return f"{layer_to_dist[lyr]:.1f}" if lyr in layer_to_dist else ""
+               if abs(value - lyr) > 1e-6 or lyr not in layer_to_dist:
+                   return ""
+               return f"{layer_to_dist[lyr]:.1f}"
            ax.xaxis.set_major_formatter(FuncFormatter(phys_formatter))
            ax.set_xlabel(f"Physical distance from {display_base_type} border ({unit})")
 
-           # Top axis (ax2 via twiny): cellular layer index ticks
-           ax2 = ax.twiny()
-           ax2.set_xlim(ax.get_xlim())
-           primary_ticks = [t for t in ax.get_xticks() if int(round(t)) in layer_to_dist]
-           ax2.set_xticks(primary_ticks)
-           ax2.set_xticklabels([f"{int(round(t))}" for t in primary_ticks])
+           # Top axis: a secondary axis shares the primary x-limits, so the
+           # layer ticks stay aligned after later set_xlim / autoscaling.
+           ax2 = ax.secondary_xaxis("top")
+           ax2.xaxis.set_major_locator(MaxNLocator(integer=True))
+
+           def layer_formatter(value, _pos):
+               lyr = int(round(value))
+               if abs(value - lyr) > 1e-6 or lyr not in layer_to_dist:
+                   return ""
+               return f"{lyr}"
+           ax2.xaxis.set_major_formatter(FuncFormatter(layer_formatter))
            ax2.set_xlabel(f"Cellular distance from {display_base_type} border (layers)")
-           ax2.tick_params(axis="x")
+           ax.set_title(ax.get_title(), fontweight="bold", pad=ax.title.get_fontsize() * 2.8)
        else:
            ax.ticklabel_format(axis="x", style="plain", useOffset=False)
            ax.set_xlabel(f"Cellular distance from {display_base_type} border (layers)")
@@ -1395,7 +1405,7 @@ def add_border_distance_axis(
     :func:`plot_hloci_bands` draws its bars against the signed border layer
     ``L``. This helper rescales the **bottom** x-axis tick labels of that panel
     to the mean physical distance (µm) each layer corresponds to, and
-    (optionally) adds a twin **top** axis that keeps the integer layer ``L``
+    (optionally) adds a secondary **top** axis that keeps the integer layer ``L``
     labels — so the same panel is readable in both units. The axis x-limits are
     preserved, so band bars stay aligned.
 
@@ -1414,12 +1424,12 @@ def add_border_distance_axis(
     distance_fmt : str
         Format string for the µm tick labels.
     add_top_axis : bool
-        When ``True`` (default) add the twin top axis with layer labels.
+        When ``True`` (default) add a secondary top axis with layer labels.
 
     Returns
     -------
     matplotlib.axes.Axes | None
-        The twin top axis when ``add_top_axis`` is ``True``, else ``None``.
+        The secondary top axis (it follows the panel x-limits) when ``add_top_axis`` is ``True``, else ``None``.
     """
     xlim = ax.get_xlim()
     ticks = sorted(L for L in layer_to_distance if xlim[0] <= L <= xlim[1])
@@ -1431,8 +1441,7 @@ def add_border_distance_axis(
         ax.set_xlabel(distance_label)
     top = None
     if add_top_axis:
-        top = ax.twiny()
-        top.set_xlim(xlim)
+        top = ax.secondary_xaxis("top")
         top.set_xticks(ticks)
         top.set_xticklabels([str(int(L)) for L in ticks])
         if layer_label:
@@ -2503,6 +2512,10 @@ def plot_hloci_dotplot(
     layer_limits=None,
     layer_to_distance=None,
     size_range=(12.0, 400.0),
+    size_mode="row",
+    size_vmin=None,
+    size_vmax=None,
+    row_order=None,
     side_colorbar=True,
     cell_in=0.30,
     alpha_range=(0.25, 1.0),
@@ -2559,6 +2572,12 @@ def plot_hloci_dotplot(
         Physical-distance map for µm tick labels.
     direction_labels : tuple[str, str] | None
         ``(depressed_label, elevated_label)`` for the direction legend.
+    size_mode, size_vmin, size_vmax : str, float | None, float | None
+        ``"row"`` (default) normalises dot size within each feature;
+        ``"absolute"`` maps ``[size_vmin, size_vmax]`` to ``size_range`` for every
+        row, so dot area is comparable across features and panels.
+    row_order : sequence | None
+        Explicit feature order (bottom to top); overrides ``order_by_peak``.
     savepath : str | pathlib.Path | None
         Optional PNG output path. An SVG sibling is also written.
 
@@ -2586,6 +2605,10 @@ def plot_hloci_dotplot(
         layer_limits=layer_limits,
         layer_to_distance=layer_to_distance,
         size_range=size_range,
+        size_mode=size_mode,
+        size_vmin=size_vmin,
+        size_vmax=size_vmax,
+        row_order=row_order,
         side_colorbar=side_colorbar,
         cell_in=cell_in,
         alpha_range=alpha_range,

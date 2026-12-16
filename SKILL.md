@@ -335,7 +335,7 @@ smoothing.
 hplot screen -i long.csv \
   --sample sample --layer layer --unit unit --value value \
   --distance dist --grid -6 12 --baseline far \
-  --band-mode dominant --min-per-group 3 --permutations 1000 \
+  --band-mode bidirectional --min-per-group 3 --permutations 1000 \
   -o ranking.csv
 ```
 
@@ -350,11 +350,11 @@ hplot screen -i long.csv \
 | `--grid` | int int | data range | Analysis-window layer range `LO HI`. |
 | `--baseline` | str | `window` | Baseline region: `window`, `far`, `core`, or an explicit `a,b` layer range. |
 | `--min-baseline-layers` | int | `3` | Minimum baseline-region layers required per slide. |
-| `--band-mode` | choice | `dominant` | `dominant` (winner-take-all) or `bidirectional` (per-direction bands). |
+| `--band-mode` | choice | `bidirectional` | `bidirectional` (per-direction bands) or `dominant` (winner-take-all). |
 | `--cluster-alpha` | float | `0.05` | Cluster-forming alpha (chi² threshold). |
 | `--min-w` | int | `1` | Minimum contiguous band width in layers. |
 | `--min-per-group` | int | `10` | Minimum contributing slides per layer. |
-| `--permutations` | int | `1000` | Layer-shuffle permutations. |
+| `--permutations` | int | `1000` | Grouped sign-flip permutations. |
 | `--seed` | int | `0` | Random seed. |
 | `--progress` | flag | off | Show a tqdm bar over permutations. |
 | `--output / -o` | path | `ranking.csv` | Output ranking CSV (one row per banded feature). |
@@ -409,7 +409,22 @@ With `--screen`, `loci` additionally accepts **every** `screen` option
 `--min-w`, `--min-per-group`, `--permutations`, `--seed`, `--progress`) with
 the same defaults. Without `--screen` those options are ignored.
 
-### 4.6 `hplot schema` — machine-readable command surface
+### 4.6 `hplot hloci-heatmap` / `hplot hloci-forest`
+
+These commands render H5AD results previously computed by `hplot.tl.hloci()`:
+
+```bash
+hplot hloci-heatmap -i cohort.h5ad --unit CD8_T -o cohort_hloci.svg
+hplot hloci-forest -i blca.h5ad --label BLCA -i hnsc.h5ad --label HNSC \
+  --unit "Mono/macrophage" -o lineage_centroids.pdf
+```
+
+Repeat `--input` for every forest-plot cohort. Labels default to the H5AD
+filename stem; repeat `--unit` to restrict the rows. The forest command draws
+elevated and depressed loci side by side by default and marks cohorts whose
+stored permutation resolution cannot reach FDR as descriptive.
+
+### 4.7 `hplot schema` — machine-readable command surface
 
 ```bash
 hplot schema                    # JSON to stdout
@@ -571,6 +586,31 @@ layer2um = hplot.build_layer_distance_map(
     [(res[sid]["layers"], res[sid]["distances"]) for sid in sample_ids])
 hplot.add_border_distance_axis(ax, layer2um)
 ```
+
+For profile shape plus locus uncertainty, use the H-Loci heatmap (one cohort,
+many features) and the H-Loci forest plot (few features, several cohorts or
+groups). Both take `gradient_cluster_mass_screen()` output (`bands`) and
+`locus_summary()` output (`loci`):
+
+```python
+show = hplot.select_hloci_features(screen, per_bin=7)  # q-significant, stratified by peak layer
+fig, axes = hplot.plot_hloci_heatmap(
+    hplot.HLociHeatmapBlock(D, genes, groups=patient_ids, bands=screen, loci=loci, units=show),
+    grid, layer_um=distance_summary)
+ax = hplot.plot_hloci_forest({"A": loci_a, "B": loci_b}, units,
+                             bands={"A": screen_a, "B": screen_b}, direction="elevated")
+```
+
+For AnnData, call `hplot.tl.hloci(adata, grid=..., group_key="patient")` after
+`hplot.pp.border_layers()`, then use `hplot.pl.hloci_heatmap(adata)` or
+`hplot.pl.hloci_forest({"cohort": adata, ...})`. The computed profile, bands,
+centroids, distance summary and permutation-resolution status are stored in
+`adata.uns["hloci"]` using H5AD-safe arrays.
+
+Do not rank heatmap rows only by q (that selects near-identical monotone
+gradients); pass `layer_um` only for measured µm distances, never for H&E hops;
+mark cohorts whose `permutation_resolution()` says FDR is unreachable with
+`resolvable={name: False}`.
 
 ### 5.9 H-Pathway Summary
 

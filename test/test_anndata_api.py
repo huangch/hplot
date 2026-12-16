@@ -78,6 +78,7 @@ ad = pytest.importorskip("anndata")
 
 matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -178,6 +179,50 @@ def test_border_layers_no_graph_and_disallowed_raises(adata):
     with pytest.raises(KeyError):
         hplot.pp.border_layers(adata, "cell_type", ["tumour"],
                                build_graph_if_missing=False)
+
+
+def test_border_layers_graph_options(adata):
+    for graph, kw in [("radius", dict(radius=25.0)), ("knn", dict(n_neighbors=6))]:
+        hplot.pp.border_layers(adata, "cell_type", ["tumour"], sample_key="sample",
+                               graph=graph, **kw)
+        lay = adata.obs["hplot_layer"].to_numpy()
+        assert adata.uns["hplot_border"]["graph_source"] == graph
+        assert np.nanmin(lay) < 0 < np.nanmax(lay) and (lay == 0).any()
+    with pytest.raises(ValueError):
+        hplot.pp.border_layers(adata, "cell_type", ["tumour"], graph="voronoi")
+
+
+def test_border_layers_euclidean_bins(adata):
+    hplot.pp.border_layers(adata, "cell_type", ["tumour"], sample_key="sample")
+    hops = adata.obs["hplot_layer"].to_numpy().copy()
+    hplot.pp.border_layers(adata, "cell_type", ["tumour"], sample_key="sample",
+                           layer_bin_um=10.0)
+    lay = adata.obs["hplot_layer"].to_numpy()
+    um = adata.obs["hplot_distance_um"].to_numpy()
+    assert adata.uns["hplot_border"]["layer_unit"] == "um_bin"
+    np.testing.assert_array_equal(lay == 0, hops == 0)   # layer 0 == border cells only
+    off = np.isfinite(lay) & (lay != 0)
+    np.testing.assert_array_equal(np.sign(lay[off]), np.sign(hops[off]))
+    assert np.all(np.abs(um[off]) <= np.abs(lay[off]) * 10.0 + 1e-9)
+    assert np.all(np.abs(um[off]) > (np.abs(lay[off]) - 1) * 10.0 - 1e-9)
+
+
+def test_graph_does_not_cross_tissue_tear():
+    import hplot._geometry as geom
+
+    # Tumour + stroma block, then a 40 um tear, then a detached stroma block.
+    xs, ys = np.meshgrid(np.arange(0, 200, 10.0), np.arange(0, 100, 10.0))
+    left = np.c_[xs.ravel(), ys.ravel()]
+    right = left + [240.0, 0.0]
+    pts = np.vstack([left, right])
+    is_base = np.r_[left[:, 0] < 100, np.zeros(len(right), bool)]
+    for graph in ("delaunay", "radius", "knn"):
+        um, hops = geom.border_layers_from_coords(pts, is_base, graph=graph,
+                                                  max_edge=15.0, radius=15.0)
+        assert np.isnan(hops[len(left):]).all(), graph     # unreachable across the tear
+        assert np.isnan(um[len(left):]).all(), graph
+    _, hops_uncapped = geom.border_layers_from_coords(pts, is_base, max_edge=None)
+    assert np.isfinite(hops_uncapped[len(left):]).all()   # uncapped Delaunay bridges it
 
 
 # --------------------------------------------------------------------------- #
@@ -286,6 +331,22 @@ def test_pl_hplot_returns_axes(adata):
     assert ax.__class__.__name__ == "Axes"
 
 
+def test_pl_hplot_layer_axis_follows_xlim(adata):
+    hplot.pp.border_layers(adata, "cell_type", ["tumour"], sample_key="sample")
+    hplot.tl.hplot(adata, target="RINGGENE", sample_key="sample")
+    ax = hplot.pl.hplot(adata)
+    ax.set_xlim(-3, 4)
+    ax.figure.canvas.draw()
+    (top,) = ax.child_axes
+    assert top.get_xlim() == ax.get_xlim()
+    labelled = [(t, lab.get_text()) for t, lab in zip(top.get_xticks(), top.get_xticklabels())
+                if lab.get_text()]
+    assert labelled and all(float(lab) == t for t, lab in labelled)
+    for t, lab in zip(ax.get_xticks(), ax.get_xticklabels()):
+        assert not lab.get_text() or float(t).is_integer()
+    assert "border border" not in ax.get_xlabel()
+
+
 def test_read_hplot_csv_and_plot(tmp_path):
     csv = tmp_path / "hplot-outputs.csv"
     pd.DataFrame({
@@ -301,6 +362,80 @@ def test_read_hplot_csv_and_plot(tmp_path):
     assert {"layer", "mean", "distance", "ci_lower", "ci_upper", "n"} <= cols
     ax = hplot.pl.hplot_from_csv(csv)
     assert ax.__class__.__name__ == "Axes"
+
+
+def _make_hloci_adata():
+    rows = []
+    immune_counts = [2, 4, 8, 12, 16, 2, 2]
+    for sample_index, sample in enumerate(("S0", "S1")):
+        for layer, immune_count in zip(range(-2, 5), immune_counts):
+            immune_count = min(19, immune_count + sample_index)
+            rows.extend(
+                {"sample": sample, "patient": f"P{sample_index}", "cell_type": cell_type,
+                 "hplot_layer": layer, "hplot_distance_um": layer * 10.0}
+                for cell_type, count in (
+                    ("tumour", 5), ("immune", immune_count), ("stromal", 20 - immune_count),
+                )
+                for _ in range(count)
+            )
+    a = ad.AnnData(
+        X=np.zeros((len(rows), 1), dtype=np.float32),
+        obs=pd.DataFrame(rows),
+    )
+    a.uns["hplot_border"] = {
+        "cluster_key": "cell_type",
+        "base_categories": ["tumour"],
+        "sample_key": "sample",
+        "layer_key": "hplot_layer",
+        "distance_key": "hplot_distance_um",
+    }
+    return a
+
+
+def test_tl_pl_hloci_h5ad_roundtrip_and_cli(tmp_path):
+    a = _make_hloci_adata()
+    hplot.tl.hloci(
+        a, baseline_window=2,
+        min_baseline_layers=2, min_baseline_cells=5,
+        group_key="patient", n_perm=64, n_boot=40, seed=2,
+    )
+    assert np.asarray(a.uns["hloci"]["grid"]).tolist() == [-2, -1, 0, 1, 2]
+    assert set(a.uns["hloci"]) >= {
+        "D", "grid", "unit_names", "groups", "bands", "loci", "layer_um",
+    }
+
+    fig, axes = hplot.pl.hloci_heatmap(a, units=["immune"], min_groups=2, legend=False)
+    assert len(axes["heat"]) == 1
+    plt.close(fig)
+    ax = hplot.pl.hloci_forest({"cohort A": a, "cohort B": a}, units=["immune"])
+    assert ax.__class__.__name__ == "Axes"
+    plt.close(ax.figure)
+
+    h5ad = tmp_path / "hloci.h5ad"
+    a.write_h5ad(h5ad)
+    restored = ad.read_h5ad(h5ad)
+    fig, _ = hplot.pl.hloci_heatmap(restored, units=["immune"], min_groups=2, legend=False)
+    plt.close(fig)
+
+    from click.testing import CliRunner
+    from hplot.cli import cli
+
+    heatmap = tmp_path / "heatmap.svg"
+    result = CliRunner().invoke(cli, [
+        "hloci-heatmap", "--input", str(h5ad), "--unit", "immune",
+        "--output", str(heatmap), "--dpi", "60",
+    ])
+    assert result.exit_code == 0, result.output
+    assert heatmap.exists()
+
+    forest = tmp_path / "forest.svg"
+    result = CliRunner().invoke(cli, [
+        "hloci-forest", "--input", str(h5ad), "--label", "A",
+        "--input", str(h5ad), "--label", "B", "--unit", "immune",
+        "--output", str(forest), "--dpi", "60",
+    ])
+    assert result.exit_code == 0, result.output
+    assert forest.exists()
 
 
 if __name__ == "__main__":

@@ -1,14 +1,13 @@
 """Hand-written CLI command table for the hplot MCP server.
 
 Unlike the wsinsight / sptxinsight siblings (which auto-register tools
-from a bundled or live ``describe`` JSON schema), hplot's CLI is plain
-argparse with no ``describe`` command. The five sub-commands are small
-and stable, so this module keeps a hand-written mirror of
+from a bundled or live ``describe`` JSON schema), hplot's click CLI has no
+``describe`` command. Its sub-commands are stable, so this module keeps a hand-written mirror of
 ``hplot/cli.py``: one entry per sub-command, one dict per parameter.
 
 Parameter dict keys (a subset of the wsinsight schema convention):
 
-* ``name``       — canonical snake_case name (argparse ``dest``).
+* ``name``       — canonical snake_case parameter name.
 * ``kind``       — ``string`` | ``int`` | ``float`` | ``bool``.
 * ``required``   — True when the CLI requires the flag.
 * ``default``    — CLI default (``None`` = no default / absent).
@@ -49,10 +48,10 @@ _SCREEN_PARAMS: list[Dict[str, Any]] = [
     {"name": "min_baseline_layers", "kind": "int", "default": 3,
      "flags": ["--min-baseline-layers"],
      "help": "Min baseline-region layers per slide (default 3)."},
-    {"name": "band_mode", "kind": "string", "default": "dominant",
+    {"name": "band_mode", "kind": "string", "default": "bidirectional",
      "choices": ["dominant", "bidirectional"],
      "flags": ["--band-mode"],
-     "help": "Winner-take-all (dominant) or per-direction bands."},
+     "help": "Per-direction bands (default) or winner-take-all (dominant)."},
     {"name": "cluster_alpha", "kind": "float", "default": 0.05,
      "flags": ["--cluster-alpha"],
      "help": "Cluster-forming alpha (chi2 threshold; default 0.05)."},
@@ -64,7 +63,7 @@ _SCREEN_PARAMS: list[Dict[str, Any]] = [
      "help": "Minimum contributing slides per layer (default 10)."},
     {"name": "permutations", "kind": "int", "default": 1000,
      "flags": ["--permutations"],
-     "help": "Layer-shuffle permutations (default 1000)."},
+     "help": "Sign-flip permutations (default 1000)."},
     {"name": "seed", "kind": "int", "default": 0,
      "flags": ["--seed"], "help": "Random seed (default 0)."},
     {"name": "progress", "kind": "bool", "is_flag": True,
@@ -271,6 +270,59 @@ COMMANDS: Dict[str, Dict[str, Any]] = {
              "flags": ["--screen"],
              "help": "Run 'hplot screen' first (input is a raw long CSV)."},
             *_SCREEN_PARAMS,
+        ],
+    },
+    "hloci-heatmap": {
+        "name": "hloci-heatmap",
+        "help": "Render an H-Loci heatmap from an AnnData H5AD.",
+        "params": [
+            {"name": "input", "kind": "string", "required": True,
+             "flags": ["-i", "--input"],
+             "help": "H5AD containing hplot.tl.hloci results."},
+            {"name": "output", "kind": "string", "default": "hloci_heatmap.svg",
+             "flags": ["-o", "--output"],
+             "help": "Output figure path (.svg/.pdf/.png)."},
+            {"name": "key", "kind": "string", "default": "hloci",
+             "flags": ["--key"], "help": "adata.uns key used by hplot.tl.hloci."},
+            {"name": "units", "kind": "string", "default": [],
+             "multiple": True, "flags": ["--unit"],
+             "help": "Optional unit to display; repeat to select multiple."},
+            {"name": "fdr", "kind": "float", "default": 0.05,
+             "flags": ["--fdr"], "help": "FDR cutoff for solid band boxes."},
+            {"name": "order", "kind": "string", "default": "centroid",
+             "choices": ["centroid", "peak", "given"], "flags": ["--order"],
+             "help": "Feature order."},
+            {"name": "title", "kind": "string", "default": None,
+             "flags": ["--title"], "help": "Optional panel title."},
+            {"name": "dpi", "kind": "int", "default": 300,
+             "flags": ["--dpi"], "help": "Raster DPI."},
+        ],
+    },
+    "hloci-forest": {
+        "name": "hloci-forest",
+        "help": "Compare H-Loci centroids across AnnData H5AD cohorts.",
+        "params": [
+            {"name": "inputs", "kind": "string", "required": True,
+             "multiple": True, "flags": ["-i", "--input"],
+             "help": "H5AD containing hplot.tl.hloci results; repeat per cohort."},
+            {"name": "labels", "kind": "string", "default": [],
+             "multiple": True, "flags": ["--label"],
+             "help": "Cohort label, one per input (default: H5AD filename stem)."},
+            {"name": "output", "kind": "string", "default": "hloci_forest.svg",
+             "flags": ["-o", "--output"],
+             "help": "Output figure path (.svg/.pdf/.png)."},
+            {"name": "key", "kind": "string", "default": "hloci",
+             "flags": ["--key"], "help": "adata.uns key used by hplot.tl.hloci."},
+            {"name": "units", "kind": "string", "default": [],
+             "multiple": True, "flags": ["--unit"],
+             "help": "Optional unit to display; repeat to select multiple."},
+            {"name": "direction", "kind": "string", "default": "both",
+             "choices": ["elevated", "depressed", "both"], "flags": ["--direction"],
+             "help": "Locus direction(s) to plot."},
+            {"name": "fdr", "kind": "float", "default": 0.05,
+             "flags": ["--fdr"], "help": "FDR cutoff for filled markers."},
+            {"name": "dpi", "kind": "int", "default": 300,
+             "flags": ["--dpi"], "help": "Raster DPI."},
         ],
     },
 }

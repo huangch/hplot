@@ -123,6 +123,14 @@ from .plotting import (
     build_layer_distance_map,
     add_border_distance_axis,
 )
+from .plotting_hloci import (
+    HLociHeatmapBlock,
+    hloci_band_table,
+    hloci_mean_profile,
+    select_hloci_features,
+    plot_hloci_heatmap,
+    plot_hloci_forest,
+)
 from .stats import (
     compute_layer_stats,
     compute_layer_pvalues,
@@ -135,6 +143,10 @@ from .stats import (
     directional_cluster_bands,
     gradient_cluster_mass_screen,
     deviation_tensor,
+    locus_summary,
+    composition_decomposition,
+    layer_distance_summary,
+    permutation_resolution,
     benjamini_hochberg,
     pathway_competitive_test,
     hpathway_layer_ora,
@@ -146,7 +158,7 @@ from .pathways import (
     pathway_layer_profile,
     pathway_layer_profile_h5ad,
 )
-from ._geometry import border_layers_from_coords
+from ._geometry import GRAPH_METHODS, border_layers_from_coords, spatial_edges
 from .catalogs import (
     load_catalog,
     read_gmt,
@@ -167,6 +179,12 @@ __all__ = [
     "plot_hloci_dotplot",
     "plot_hpathway_dotplot",
     "build_layer_distance_map",
+    "HLociHeatmapBlock",
+    "hloci_band_table",
+    "hloci_mean_profile",
+    "select_hloci_features",
+    "plot_hloci_heatmap",
+    "plot_hloci_forest",
     "add_border_distance_axis",
     "compute_layer_stats",
     "compute_layer_pvalues",
@@ -179,6 +197,10 @@ __all__ = [
     "directional_cluster_bands",
     "gradient_cluster_mass_screen",
     "deviation_tensor",
+    "locus_summary",
+    "composition_decomposition",
+    "layer_distance_summary",
+    "permutation_resolution",
     "benjamini_hochberg",
     "pathway_competitive_test",
     "hpathway_layer_ora",
@@ -188,6 +210,8 @@ __all__ = [
     "pathway_layer_profile",
     "pathway_layer_profile_h5ad",
     "border_layers_from_coords",
+    "spatial_edges",
+    "GRAPH_METHODS",
     "load_catalog",
     "read_gmt",
     "write_gmt",

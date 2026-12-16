@@ -7,6 +7,8 @@ hplot test   — per-layer Mann-Whitney / cluster-mass permutation test
 hplot gam    — Stage-2 GAM effect size with optional confounder adjustment
 hplot screen — multi-feature cluster-mass border-gradient screen -> ranking CSV
 hplot loci   — render an H-Loci Summary panel from a ranking CSV
+hplot hloci-heatmap — render an H-Loci heatmap from AnnData results
+hplot hloci-forest — compare H-Loci centroids across AnnData cohorts
 hplot schema — machine-readable JSON schema of every hplot sub-command
 
 Usage examples
@@ -28,6 +30,7 @@ from __future__ import annotations
 import json as _json
 import os
 import sys
+from pathlib import Path
 
 import click
 
@@ -417,6 +420,73 @@ def _cmd_schema(output, commands_only):
         click.echo(payload)
 
 
+def _read_hloci_adata(path):
+    try:
+        import anndata
+    except ModuleNotFoundError as exc:
+        raise click.ClickException(
+            "The H-Loci plotting commands require the optional 'anndata' package."
+        ) from exc
+    return anndata.read_h5ad(path)
+
+
+def _save_hloci_figure(fig, output, dpi):
+    fig.savefig(output, dpi=dpi, bbox_inches="tight")
+    import matplotlib.pyplot as plt
+    plt.close(fig)
+    click.echo(f"[hplot H-Loci] figure written to {output}")
+
+
+def _cmd_hloci_heatmap(input, output, key, units, fdr, order, title, dpi):
+    import hplot
+    adata = _read_hloci_adata(input)
+    fig, _ = hplot.pl.hloci_heatmap(
+        adata, key=key, units=units or None, fdr=fdr, order=order, title=title,
+    )
+    _save_hloci_figure(fig, output, dpi)
+
+
+def _cmd_hloci_forest(inputs, labels, output, key, units, direction, fdr, dpi):
+    import matplotlib.pyplot as plt
+    import hplot
+
+    if labels and len(labels) != len(inputs):
+        raise click.UsageError("Provide either one --label per --input or no --label options.")
+    names = list(labels) if labels else [Path(path).stem for path in inputs]
+    if len(set(names)) != len(names):
+        raise click.UsageError("Cohort labels must be unique.")
+    adatas = {name: _read_hloci_adata(path) for name, path in zip(names, inputs)}
+    if any(key not in adata.uns for adata in adatas.values()):
+        raise click.UsageError(f"Every input H5AD must contain adata.uns[{key!r}].")
+    if units:
+        plot_units = list(units)
+    else:
+        plot_units = list(dict.fromkeys(
+            str(unit)
+            for adata in adatas.values()
+            for unit in adata.uns[key]["unit_names"]
+        ))
+    directions = ("elevated", "depressed") if direction == "both" else (direction,)
+    fig, axes = plt.subplots(
+        1, len(directions), figsize=(4.2 * len(directions), 0.32 * len(plot_units) + 1.4),
+        squeeze=False,
+    )
+    axes = axes[0]
+    for ax, item in zip(axes, directions):
+        hplot.pl.hloci_forest(
+            adatas, units=plot_units, key=key, direction=item, fdr=fdr,
+            ax=ax, legend=False,
+        )
+    handles, legend_labels = axes[0].get_legend_handles_labels()
+    if handles:
+        fig.legend(handles, legend_labels, loc="lower center", ncol=min(4, len(handles)),
+                   frameon=False, bbox_to_anchor=(0.5, -0.02))
+        fig.tight_layout(rect=(0, 0.08, 1, 1))
+    else:
+        fig.tight_layout()
+    _save_hloci_figure(fig, output, dpi)
+
+
 # ── click subcommand definitions ──────────────────────────────────────────
 
 
@@ -534,9 +604,9 @@ def gam(**kw):
               help="Baseline region: window | far | core | 'a,b'.")
 @click.option("--min-baseline-layers", "min_baseline_layers", type=int, default=3,
               help="Min baseline-region layers per slide (default 3).")
-@click.option("--band-mode", "band_mode", default="dominant",
+@click.option("--band-mode", "band_mode", default="bidirectional",
               type=click.Choice(["dominant", "bidirectional"]),
-              help="Winner-take-all (dominant) or per-direction bands.")
+              help="Per-direction bands (default) or winner-take-all (dominant).")
 @click.option("--cluster-alpha", "cluster_alpha", type=float, default=0.05,
               help="Cluster-forming alpha (chi2 threshold; default 0.05).")
 @click.option("--min-w", "min_w", type=int, default=1,
@@ -544,7 +614,7 @@ def gam(**kw):
 @click.option("--min-per-group", "min_per_group", type=int, default=10,
               help="Minimum contributing slides per layer (default 10).")
 @click.option("--permutations", type=int, default=1000,
-              help="Layer-shuffle permutations (default 1000).")
+              help="Sign-flip permutations (default 1000).")
 @click.option("--seed", type=int, default=0, help="Random seed (default 0).")
 @click.option("--progress", is_flag=True,
               help="Show a tqdm bar over permutations.")
@@ -601,9 +671,9 @@ def screen(**kw):
               help="Baseline region: window | far | core | 'a,b'.")
 @click.option("--min-baseline-layers", "min_baseline_layers", type=int, default=3,
               help="Min baseline-region layers per slide (default 3).")
-@click.option("--band-mode", "band_mode", default="dominant",
+@click.option("--band-mode", "band_mode", default="bidirectional",
               type=click.Choice(["dominant", "bidirectional"]),
-              help="Winner-take-all (dominant) or per-direction bands.")
+              help="Per-direction bands (default) or winner-take-all (dominant).")
 @click.option("--cluster-alpha", "cluster_alpha", type=float, default=0.05,
               help="Cluster-forming alpha (chi2 threshold; default 0.05).")
 @click.option("--min-w", "min_w", type=int, default=1,
@@ -611,13 +681,45 @@ def screen(**kw):
 @click.option("--min-per-group", "min_per_group", type=int, default=10,
               help="Minimum contributing slides per layer (default 10).")
 @click.option("--permutations", type=int, default=1000,
-              help="Layer-shuffle permutations (default 1000).")
+              help="Sign-flip permutations (default 1000).")
 @click.option("--seed", type=int, default=0, help="Random seed (default 0).")
 @click.option("--progress", is_flag=True,
               help="Show a tqdm bar over permutations.")
 def loci(**kw):
     """loci dispatcher. Pop screen options before forwarding."""
     _cmd_loci(**kw)
+
+
+@cli.command("hloci-heatmap", help="Render an H-Loci heatmap from an AnnData H5AD.")
+@click.option("-i", "--input", required=True, help="H5AD containing hplot.tl.hloci results.")
+@click.option("-o", "--output", default="hloci_heatmap.svg",
+              help="Output figure path (.svg/.pdf/.png).")
+@click.option("--key", default="hloci", show_default=True, help="adata.uns key used by hplot.tl.hloci.")
+@click.option("--unit", "units", multiple=True, help="Optional unit to display; repeat to select multiple.")
+@click.option("--fdr", type=float, default=0.05, show_default=True, help="FDR cutoff for solid band boxes.")
+@click.option("--order", type=click.Choice(["centroid", "peak", "given"]), default="centroid",
+              show_default=True, help="Feature order.")
+@click.option("--title", default=None, help="Optional panel title.")
+@click.option("--dpi", type=int, default=300, show_default=True, help="Raster DPI.")
+def hloci_heatmap(**kw):
+    _cmd_hloci_heatmap(**kw)
+
+
+@cli.command("hloci-forest", help="Compare H-Loci centroids across AnnData H5AD cohorts.")
+@click.option("-i", "--input", "inputs", multiple=True, required=True,
+              help="H5AD containing hplot.tl.hloci results; repeat for each cohort.")
+@click.option("--label", "labels", multiple=True,
+              help="Cohort label, one per --input (default: H5AD filename stem).")
+@click.option("-o", "--output", default="hloci_forest.svg",
+              help="Output figure path (.svg/.pdf/.png).")
+@click.option("--key", default="hloci", show_default=True, help="adata.uns key used by hplot.tl.hloci.")
+@click.option("--unit", "units", multiple=True, help="Optional unit to display; repeat to select multiple.")
+@click.option("--direction", type=click.Choice(["elevated", "depressed", "both"]), default="both",
+              show_default=True, help="Locus direction(s) to plot.")
+@click.option("--fdr", type=float, default=0.05, show_default=True, help="FDR cutoff for filled markers.")
+@click.option("--dpi", type=int, default=300, show_default=True, help="Raster DPI.")
+def hloci_forest(**kw):
+    _cmd_hloci_forest(**kw)
 
 
 @cli.command("schema",

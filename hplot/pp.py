@@ -16,7 +16,7 @@ import warnings
 import numpy as np
 
 from ._anndata import _require_anndata, _sample_vector
-from ._geometry import border_layers_from_coords
+from ._geometry import GRAPH_METHODS, border_layers_from_coords
 
 
 def border_layers(
@@ -31,6 +31,10 @@ def border_layers(
     n_min=10,
     ratio=0.2,
     max_edge=25.0,
+    graph="delaunay",
+    radius=12.0,
+    n_neighbors=6,
+    layer_bin_um=None,
     build_graph_if_missing=True,
     layer_key="hplot_layer",
     distance_key="hplot_distance_um",
@@ -39,9 +43,9 @@ def border_layers(
     """Assign a signed border layer + micron distance to every cell.
 
     Graph source (both, with fallback): if ``adata.obsp[connectivity_key]``
-    exists it is used as the spatial graph; otherwise a Delaunay graph is built
-    from ``adata.obsm[spatial_key]`` (pruned at ``max_edge``) when
-    ``build_graph_if_missing`` is True.
+    exists it is used as the spatial graph; otherwise the graph selected by
+    ``graph`` (Delaunay by default) is built from ``adata.obsm[spatial_key]``
+    when ``build_graph_if_missing`` is True.
 
     Parameters
     ----------
@@ -54,8 +58,20 @@ def border_layers(
         ``.obs`` column identifying independent tissues; the border graph is
         computed per sample so hops never cross samples.
     k, n_min, ratio, max_edge : see :func:`hplot._geometry.border_layers_from_coords`.
+    graph : {"delaunay", "radius", "knn"}
+        Neighbourhood definition built when no precomputed graph is present:
+        Delaunay pruned at ``max_edge``, Euclidean radius ``radius``, or
+        symmetrised ``n_neighbors`` nearest neighbours pruned at ``max_edge``.
+    radius, n_neighbors : float, int
+        Parameters of the ``"radius"`` and ``"knn"`` graphs.
+    layer_bin_um : float | None
+        ``None`` (default) writes graph-hop layers. A bin width in microns
+        writes Euclidean layers instead: border cells stay layer 0 and every
+        other cell gets ``±max(1, ceil(|distance| / layer_bin_um))``, so all
+        downstream H-Plot tools run on a Euclidean coordinate. The region,
+        border and reachability (torn-tissue gaps) still come from ``graph``.
     build_graph_if_missing : bool
-        Build a Delaunay graph when no precomputed graph is present.
+        Build the ``graph`` neighbourhood when no precomputed graph is present.
     layer_key, distance_key : str
         ``.obs`` columns written with the signed hop layer and signed microns.
     copy : bool
@@ -76,6 +92,10 @@ def border_layers(
     if spatial_key not in adata.obsm:
         raise KeyError(f"spatial_key={spatial_key!r} not in adata.obsm.")
 
+    if graph not in GRAPH_METHODS:
+        raise ValueError(f"graph={graph!r}; expected one of {GRAPH_METHODS}.")
+    if layer_bin_um is not None and not layer_bin_um > 0:
+        raise ValueError(f"layer_bin_um must be positive, got {layer_bin_um!r}.")
     coords = np.asarray(adata.obsm[spatial_key], dtype=np.float64)[:, :2]
     is_base = adata.obs[cluster_key].astype(str).isin(
         [str(c) for c in base_categories]).to_numpy()
@@ -104,7 +124,8 @@ def border_layers(
         try:
             um, hops = border_layers_from_coords(
                 coords[idx], is_base[idx], A=A_sub, k=k, n_min=n_min,
-                ratio=ratio, max_edge=max_edge,
+                ratio=ratio, max_edge=max_edge, graph=graph, radius=radius,
+                n_neighbors=n_neighbors,
             )
         except Exception as exc:  # e.g. QhullError on collinear/degenerate coords
             warnings.warn(
@@ -116,19 +137,27 @@ def border_layers(
         signed_um[idx] = um
         signed_hops[idx] = hops
 
+    if layer_bin_um is not None:
+        # Layer j holds cells in ((j-1)*bin, j*bin]; layer 0 is reserved for border cells.
+        binned = np.maximum(np.ceil(np.abs(signed_um) / float(layer_bin_um)), 1.0)
+        signed_hops = np.where(signed_hops == 0, 0.0, np.sign(signed_hops) * binned)
     adata.obs[layer_key] = signed_hops
     adata.obs[distance_key] = signed_um
     adata.uns["hplot_border"] = {
         "cluster_key": str(cluster_key),
         "base_categories": [str(c) for c in base_categories],
-        "graph_source": "precomputed" if A_full is not None else "delaunay",
+        "graph_source": "precomputed" if A_full is not None else str(graph),
+        "radius": float(radius),
+        "n_neighbors": int(n_neighbors),
+        "layer_unit": "hops" if layer_bin_um is None else "um_bin",
+        "layer_bin_um": float("nan") if layer_bin_um is None else float(layer_bin_um),
         "connectivity_key": str(connectivity_key),
         "spatial_key": str(spatial_key),
         "sample_key": "" if sample_key is None else str(sample_key),
         "k": int(k),
         "n_min": int(n_min),
         "ratio": float(ratio),
-        "max_edge": float(max_edge),
+        "max_edge": float("nan") if max_edge is None else float(max_edge),
         "layer_key": str(layer_key),
         "distance_key": str(distance_key),
         "n_border_layers": int(np.unique(signed_hops[np.isfinite(signed_hops)]).size),
